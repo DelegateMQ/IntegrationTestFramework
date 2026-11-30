@@ -11,7 +11,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # Project name and language (C or C++)
-project(IntegrationTestFramework VERSION 1.1.0 LANGUAGES CXX)
+project(IntegrationTestFramework VERSION 1.2.0 LANGUAGES CXX)
 
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
