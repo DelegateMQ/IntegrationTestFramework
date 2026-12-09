@@ -6,6 +6,7 @@
 #endif
 
 #include <gtest/gtest.h>
+#include <cstdio>
 
 //----------------------------------------------------------------------------
 // GetInstance
@@ -51,8 +52,9 @@ void IntegrationTest::Run()
     // Run all tests and return the result
     int retVal = RUN_ALL_TESTS();
 
-    std::cout << "RUN_ALL_TESTS() return value: " << retVal << std::endl;
+    printf("RUN_ALL_TESTS() return value: %d\n", retVal);
 
+    m_result = retVal;
     m_complete = true;
 }
 

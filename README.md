@@ -7,6 +7,8 @@
 
 An integration test framework used for testing multi-threaded C++ based projects using [Google Test](https://github.com/google/googletest) and [DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) C++ asynchronous delegate libraries. All target devices are supported including Windows, Linux, and embedded systems.
 
+The tests use Google Test, but the framework works with any unit test framework. [Using Another Test Framework](docs/TEST-FRAMEWORKS.md) covers moving the tests to [CppUTest](https://github.com/cpputest/cpputest) or [Unity](https://github.com/ThrowTheSwitch/Unity), which suit small microcontrollers, to [doctest](https://github.com/doctest/doctest), or to any other framework.
+
 # Table of Contents
 
 - [Integration Test Framework using Google Test and Delegates](#integration-test-framework-using-google-test-and-delegates)
@@ -17,7 +19,8 @@ An integration test framework used for testing multi-threaded C++ based projects
 - [Source Code](#source-code)
 - [Logger Subsystem](#logger-subsystem)
 - [Testing Strategy](#testing-strategy)
-  - [Google Test Global State Warning](#google-test-global-state-warning)
+  - [Thread Safety of the Test Framework](#thread-safety-of-the-test-framework)
+  - [Using Another Test Framework](#using-another-test-framework)
 - [Delegates](#delegates)
 - [Integration Tests](#integration-tests)
   - [Write Test](#write-test)
@@ -46,13 +49,11 @@ Testing mission critical software is crucial. For medical devices, the IEC 62304
 
 Unit testing is well understood, with numerous frameworks (including Google Test) readily available and easily incorporated into a CI/CD toolchain pipeline. System testing is also well-documented, with various techniques and tools available. However, in my experience, integration testing is more challenging to create.
 
-This project implements an integration testing framework for multi-threaded C++ applications, compatible with any system supporting C++, including Windows and Linux. It has no external OS dependencies or libraries beyond the standard C++ library. Multi-threading is achieved using the C++ thread support library, eliminating the need for OS-specific dependencies. Alternatively, write a small amount of code to port the framework to any PC or embedded operating system.
+This project implements an integration testing framework for multi-threaded C++ applications, compatible with any system supporting C++, including Windows and Linux. It has no OS dependencies of its own: threads, mutexes and timers come from DelegateMQ, which uses the C++ thread support library on Windows and Linux and an RTOS (FreeRTOS, ThreadX, Zephyr and others) on embedded systems. The same tests run on the desktop and on the ESP32-S3 and STM32F4 boards in `platform/`.
 
 ## References
 * [Google Test](https://github.com/google/googletest) - Google Test is a C++ unit testing framework that provides an API for writing and running unit tests.
 * [DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) - The DelegateMQ C++ library can invoke any callable function synchronously, asynchronously, or on a remote endpoint.
-* [IntegrationTestFrameworkCppUTest](https://github.com/DelegateMQ/IntegrationTestFrameworkCppUTest) - Integration test framework using CppUTest and delegates.
-* [IntegrationTestFrameworkDoctest](https://github.com/DelegateMQ/IntegrationTestFrameworkDoctest) - Integration test framework using Doctest and delegates.
 
 # Getting Started
 [CMake](https://cmake.org/) 3.16 or newer is used to create the project build files. See `CMakeLists.txt` for more information.
@@ -62,7 +63,7 @@ This project implements an integration testing framework for multi-threaded C++ 
    `cmake -B build . -DENABLE_IT=ON`
 3. Build and run the project within the `build` directory. 
 
-[DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) is fetched from GitHub by CMake's `FetchContent` when CMake configures, at the release tag set by `DMQ_GIT_TAG` in `CMakeLists.txt` (currently `v3.1.0`), and the code links the `DelegateMQ::DelegateMQ` target. Options:
+[DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) is fetched from GitHub by CMake's `FetchContent` when CMake configures, at the release tag set by `DMQ_GIT_TAG` in `CMakeLists.txt` (currently `v4.0.0`), and the code links the `DelegateMQ::DelegateMQ` target. Options:
 
 * Another release: `cmake -B build . -DENABLE_IT=ON -DDMQ_GIT_TAG=<tag>`
 * A local DelegateMQ checkout instead of GitHub: `-DFETCHCONTENT_SOURCE_DIR_DELEGATEMQ=<path>`
@@ -71,11 +72,20 @@ This project implements an integration testing framework for multi-threaded C++ 
 # Source Code
 The project contains the following directories:
 
-* **GoogleTest** - the Google Test library source code directory
-* **IntegrationTest** - the integration test framework source code
-* **Logger/it** - the Logger subsystem integration test source code
-* **Logger/src** - the Logger subsystem production source code
-* **Port** - supporting utilities source code files
+* **app** - the program, shared by every platform: `RunApp()` creates the subsystems, runs the integration tests and returns the result
+* **platform** - each platform's startup code, the only code that differs between platforms:
+  * **desktop** - Windows and Linux (CMake, `std::thread`, the log in a file)
+  * **esp32s3-devkitc** - the same tests on an [ESP32-S3-DevKitC-1](platform/esp32s3-devkitc/README.md) (FreeRTOS, PlatformIO, the log on LittleFS)
+  * **stm32f4-discovery** - the same tests on an [STM32F4 Discovery](platform/stm32f4-discovery/README.md) (FreeRTOS, PlatformIO, the log in RAM)
+* **google-test** - the Google Test library source code directory
+* **integration-test** - the integration test framework source code
+* **logger/it** - the Logger subsystem integration test source code
+* **logger/src** - the Logger subsystem production source code
+* **port** - supporting utilities source code files
+
+The tests and the code under test are the same files on every platform. A platform's `main.cpp` sets up what its hardware needs (a console, a file system, the RTOS), picks where the log is stored, and calls `RunApp()`. What differs in configuration, such as the flush time limit, is a compile definition in that platform's build file.
+
+The shared code runs on any platform DelegateMQ supports because its OS layer is DelegateMQ's portable types: `dmq::os::Thread`, `dmq::Mutex`, `dmq::LockGuard`, `dmq::ConditionVariable`, `dmq::Clock` and `dmq::util::Timer`. They are `std::thread` and friends on the desktop and FreeRTOS tasks, mutexes and ticks on the boards. A toolchain without `std::thread`, such as arm-none-eabi for the STM32, builds the same code.
 
 # Logger Subsystem
 A simple string logging subsystem is used to illustrated the integration test concepts. The `Logger` class is the subsystem public interface. `Logger` executes in its own thread of control. The `Write()` API is thread-safe. 
@@ -86,6 +96,8 @@ A simple string logging subsystem is used to illustrated the integration test co
 
 * `void Write(const std::string& msg);`
 * `bool Flush();`
+
+`Flush()` writes through an `ILogStorage` the platform chooses at startup (`Logger::SetStorage()`): `FileLogStorage` appends to a file where there's a file system, `RamLogStorage` keeps the most recent text in RAM where there isn't. A failed write leaves the data in `LogData` for the next flush.
 
 The `Logger` was designed without reliance on the features of the DelegateMQ library. Therefore, the `Logger` and `LogData` modules include the `IT_ENABLE` conditional compile flag. These locations indicate the touch points added to the production code to facilitate integration testing.
 
@@ -111,9 +123,9 @@ While unit tests are typically executed off-target, the integration test framewo
 
 As more integration tests are created, the product's executable image size increases. To manage this, the tests are distributed across multiple images, each with a specific purpose. For example, one image might test a logging subsystem, while another tests the alarm subsystem. Distributing the integration tests across multiple builds helps keep the image size manageable on memory constrained devices.
 
-## Google Test Global State Warning
+## Thread Safety of the Test Framework
 
-Google Test was designed for a single-threaded environment. Its global state structures are not thread-safe, so Google Test APIs must only be invoked from the `IntegrationTest` thread. Production code and callbacks into integration test modules must not call any Google Test APIs.
+Unit test frameworks keep the current test and its result in global state and assume one thread runs the tests. Google Test's checks are thread-safe only where `GTEST_IS_THREADSAFE` is defined (pthreads or Windows); it is not defined in this repository's board builds. CppUTest and Unity aren't thread-safe at all. Google Test state that is never safe to touch from another thread:
 
 - `UnitTest` singleton (holds all registered tests, test cases, and current test info)
 - Current test result and `TestInfo` tracking
@@ -121,7 +133,17 @@ Google Test was designed for a single-threaded environment. Its global state str
 - Test listeners and output reporters
 - Command-line/test selection state
 
-To prevent cross-thread interference, all Google Test features should only be accessed from the IntegrationTest thread (e.g., code inside test macros such as `TEST`, `TEST_F`, `TEST_P`, and their associated setup/teardown). Worker threads in your production code may run freely, but must not call any Google Test assertions or APIs.
+The tests here follow rules that make them safe under any framework:
+
+1. Checks and every other framework call run only on the `IntegrationTest` thread. Callbacks on the `Logger` thread only record values under a lock and signal the test thread with `SignalThread`; the test thread checks them.
+2. No check while holding a lock another thread uses: copy the values under the lock, release it, then check. A failed check in a framework that ends tests with `longjmp` (CppUTest or Unity without exceptions) skips the lock's destructor, and the next callback would block the `Logger` thread for good.
+3. What a test registers with another thread (a callback, a delegate) is removed before the test ends, and nothing it started is still running.
+
+Worker threads in your production code may run freely, but must not call the test framework.
+
+## Using Another Test Framework
+
+The tests use Google Test, but nothing else in the framework depends on it. [docs/TEST-FRAMEWORKS.md](docs/TEST-FRAMEWORKS.md) describes moving the tests to CppUTest, Unity, doctest or another framework: the few places the framework touches, a macro mapping, the thread rules in full, and how to verify the result. CppUTest or Unity fit an MCU too small for Google Test, which takes about 230 KB of flash on the STM32F4 with what it pulls in. The repository's AI skill `it-test-framework` (`.claude/skills/`, `.agents/skills/`) points an AI coding assistant to the guide.
 
 # Delegates
 The DelegateMQ library offers both synchronous and asynchronous function invocation, typically utilized in two design patterns:
@@ -149,7 +171,7 @@ void LoggerStatusCb(const string& status)
 {
     // Protect callbackStatus against multiple thread access by IntegrationTest 
     // thread and Logger thread
-    lock_guard<mutex> lock(mtx);
+    LockGuard<Mutex> lock(mtx);
 
     // Save logger callback status
     callbackStatus.push_back(status);
@@ -177,16 +199,19 @@ TEST(Logger_IT, Write)
     EXPECT_TRUE(success);
     EXPECT_TRUE(success2);
 
+    // Copy callbackStatus under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    vector<string> status;
     {
-        // Protect access to callbackStatus
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
+        status = callbackStatus;
+    }
 
-        EXPECT_EQ(callbackStatus.size(), 2);
-        if (callbackStatus.size() >= 2)
-        {
-            EXPECT_EQ(callbackStatus[0], "Write success!");
-            EXPECT_EQ(callbackStatus[1], "Flush success!");
-        }
+    EXPECT_EQ(status.size(), 2);
+    if (status.size() >= 2)
+    {
+        EXPECT_EQ(status[0], "Write success!");
+        EXPECT_EQ(status[1], "Flush success!");
     }
 
     // Test cleanup
@@ -246,29 +271,26 @@ At runtime, the `FlushTimeDelegate(elapsedTime)` is invoked to callback the regi
 bool LogData::Flush()
 {
 #ifdef IT_ENABLE
-    auto startTime = std::chrono::high_resolution_clock::now();
+    // dmq::Clock: the platform's clock (std::chrono::steady_clock on the
+    // desktop, the RTOS tick on an MCU)
+    auto startTime = dmq::Clock::now();
 #endif
 
-    // Write log data to disk
-    std::ofstream logFile("LogData.txt", std::ios::app);
-    if (logFile.is_open()) 
-    {
-        for (const std::string& str : m_msgData) 
-        {
-            logFile << str << std::endl;
-        }
-        logFile.close();
+    // Write log data to storage; keep it if the write fails
+    ILogStorage* storage = m_storage;
+    if (storage == nullptr || !storage->Write(m_msgData))
+        return false;
+
+    m_msgData.clear();
 
 #ifdef IT_ENABLE
-        auto endTime = std::chrono::high_resolution_clock::now();
-        auto elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
+    auto endTime = dmq::Clock::now();
+    auto elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
 
-        // Callback integration test with elapsed time
-        FlushTimeDelegate(elapsedTime);
+    // Callback integration test with elapsed time
+    FlushTimeDelegate(elapsedTime);
 #endif
-        return true;
-    }
-    return false;
+    return true;
 }
 ```
 
@@ -280,18 +302,18 @@ void FlushTimeCb(milliseconds duration)
 {
     // Protect flushTime against multiple thread access by IntegrationTest 
     // thread and Logger thread
-    lock_guard<mutex> lock(mtx);
+    LockGuard<Mutex> lock(mtx);
 
     // Save the flush time
     flushDuration = duration;
 }
 
-// Test LogData::Flush executes in under 10mS
+// Test LogData::Flush executes within IT_FLUSH_TIME_LIMIT_MS (10 mS by default)
 TEST(Logger_IT, FlushTime)
 {
     {
         // Protect access to flushDuration
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
         flushDuration = milliseconds(-1);
     }
 
@@ -338,14 +360,17 @@ TEST(Logger_IT, FlushTime)
     if (retVal2.has_value())
         EXPECT_TRUE(retVal2.value());
 
+    // Copy flushDuration under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    milliseconds measured;
     {
-        // Protect access to flushDuration
-        lock_guard<mutex> lock(mtx);
-
-        // Check that flush executed in 10mS or less
-        EXPECT_GE(flushDuration, std::chrono::milliseconds(0));
-        EXPECT_LE(flushDuration, std::chrono::milliseconds(10));
+        LockGuard<Mutex> lock(mtx);
+        measured = flushDuration;
     }
+
+    // Check that flush executed within the time limit
+    EXPECT_GE(measured.count(), 0);
+    EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
     // Unregister from callback
     Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -362,7 +387,7 @@ TEST(Logger_IT, FlushTimeSimplified)
 {
     {
         // Protect access to flushDuration
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
         flushDuration = milliseconds(-1);
     }
 
@@ -399,14 +424,17 @@ TEST(Logger_IT, FlushTimeSimplified)
         Logger::GetInstance(),
         milliseconds(100));
 
+    // Copy flushDuration under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    milliseconds measured;
     {
-        // Protect access to flushDuration
-        lock_guard<mutex> lock(mtx);
-
-        // Check that flush executed in 10mS or less
-        EXPECT_GE(flushDuration, std::chrono::milliseconds(0));
-        EXPECT_LE(flushDuration, std::chrono::milliseconds(10));
+        LockGuard<Mutex> lock(mtx);
+        measured = flushDuration;
     }
+
+    // Check that flush executed within the time limit
+    EXPECT_GE(measured.count(), 0);
+    EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
     // Unregister from callback
     Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -426,7 +454,7 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
     {
         // Protect flushTime against multiple thread access by IntegrationTest 
         // thread and Logger thread
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
 
         // Save the flush time
         flushDuration = duration;
@@ -434,7 +462,7 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
 
     {
         // Protect access to flushDuration
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
         flushDuration = milliseconds(-1);
     }
 
@@ -462,7 +490,7 @@ void WriteSeqCb(const string& status)
         return;
 
     {
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
         callbackStatus.push_back(status);
     }
 
@@ -478,7 +506,7 @@ TEST(Logger_IT, WriteSequence)
     writeSeqCount = 0;
     writeSeqTarget = 3;
     {
-        lock_guard<mutex> lock(mtx);
+        LockGuard<Mutex> lock(mtx);
         callbackStatus.clear();
     }
 
@@ -492,17 +520,20 @@ TEST(Logger_IT, WriteSequence)
     // Wait until all 3 write callbacks have arrived from the Logger thread
     EXPECT_TRUE(writeSeqSignal.WaitForSignal(1000));
 
+    // Copy callbackStatus under the lock, then check it with the lock released
+    vector<string> status;
     {
-        lock_guard<mutex> lock(mtx);
-
-        // Verify all 3 write callbacks arrived in sequence.
-        // The Logger's FIFO message queue guarantees the callbacks are
-        // delivered in the same order the Write calls were submitted.
-        ASSERT_EQ(callbackStatus.size(), 3u);
-        EXPECT_EQ(callbackStatus[0], "Write success!");
-        EXPECT_EQ(callbackStatus[1], "Write success!");
-        EXPECT_EQ(callbackStatus[2], "Write success!");
+        LockGuard<Mutex> lock(mtx);
+        status = callbackStatus;
     }
+
+    // Verify all 3 write callbacks arrived in sequence.
+    // The Logger's FIFO message queue guarantees the callbacks are
+    // delivered in the same order the Write calls were submitted.
+    ASSERT_EQ(status.size(), 3u);
+    EXPECT_EQ(status[0], "Write success!");
+    EXPECT_EQ(status[1], "Write success!");
+    EXPECT_EQ(status[2], "Write success!");
 
     Logger::GetInstance().SetCallback(nullptr);
 }
@@ -511,62 +542,61 @@ TEST(Logger_IT, WriteSequence)
 The `WriteSeqCb` callback uses an `atomic<int>` counter rather than signaling on every callback. This avoids the binary-signal limitation of `SignalThread`: if all three callbacks arrive before the first `WaitForSignal` call, a plain binary signal would capture only one of them. The counter-based approach fires the signal exactly once, after the last expected callback, regardless of how quickly the Logger thread processes the queue.
 
 ## FlushFaultInjection Test
-The `FlushFaultInjection` test drives `LogData::Flush()` into its error path — a code path that is unreachable under normal operation. The fault is injected by removing the write permission from `LogData.txt` using `std::filesystem::permissions`. After confirming the failure, permissions are restored and the test verifies that the buffered data was preserved: `LogData::Flush()` only clears `m_msgData` on success, so a failed flush leaves the data intact for a retry.
+The `FlushFaultInjection` test drives `LogData::Flush()` into its error path, a code path that is unreachable under normal operation. The fault is injected through the storage interface: the test gives `LogData` a `FaultyStorage` whose writes fail on demand. After confirming the failure, it clears the fault and verifies that the buffered data was preserved: `LogData::Flush()` only clears `m_msgData` on success, so a failed flush leaves the data intact for a retry, and the retry writes it. Injecting the fault in code, not in a file system, lets the test run on every platform, a board without a file system included.
 
 ```cpp
-// Verify that a Flush failure is correctly detected and that buffered log data
-// is preserved across the failure for a subsequent retry.
+class FaultyStorage : public ILogStorage
+{
+public:
+    atomic<bool> fail{ true };
+    list<string> written;
+
+    bool Write(const list<string>& lines) override
+    {
+        if (fail)
+            return false;
+        written.insert(written.end(), lines.begin(), lines.end());
+        return true;
+    }
+};
+
 TEST(Logger_IT, FlushFaultInjection)
 {
-    namespace fs = std::filesystem;
+    LogData* logData = &Logger::GetInstance().m_logData;
+    FaultyStorage faulty;
 
-    // Ensure LogData.txt exists on disk so permissions can be applied to it
-    auto ensureRet = AsyncInvoke(
-        &Logger::GetInstance().m_logData,
-        &LogData::Flush,
-        Logger::GetInstance(),
-        milliseconds(100));
-    ASSERT_TRUE(ensureRet.has_value());
+    // Inject fault: swap in the failing storage on the Logger thread
+    ILogStorage* realStorage = logData->GetStorage();
+    auto swapRet = AsyncInvoke(logData, &LogData::SetStorage, Logger::GetInstance(),
+        milliseconds(50), static_cast<ILogStorage*>(&faulty));
+    ASSERT_TRUE(swapRet.has_value());
 
     // Write a data entry that will be held in the buffer during the fault
-    AsyncInvoke(
-        &Logger::GetInstance().m_logData,
-        &LogData::Write,
-        Logger::GetInstance(),
-        milliseconds(50),
-        string("Fault injection test data"));
+    AsyncInvoke(logData, &LogData::Write, Logger::GetInstance(),
+        milliseconds(50), string("Fault injection test data"));
 
-    // Inject fault: remove write permission from the log file
-    std::error_code ec;
-    fs::permissions("LogData.txt",
-        fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-        fs::perm_options::remove, ec);
-    ASSERT_FALSE(ec) << "Failed to remove write permission: " << ec.message();
-
-    // Flush must fail because the file is now read-only
-    auto failRet = AsyncInvoke(
-        &Logger::GetInstance().m_logData,
-        &LogData::Flush,
-        Logger::GetInstance(),
-        milliseconds(100));
-    EXPECT_TRUE(failRet.has_value());
+    // Flush must fail because the storage write fails
+    auto failRet = AsyncInvoke(logData, &LogData::Flush, Logger::GetInstance(), milliseconds(100));
     if (failRet.has_value())
-        EXPECT_FALSE(failRet.value());  // Flush should return false on fault
+        EXPECT_FALSE(failRet.value());    // Flush should return false on fault
 
-    // Restore write permission to recover from the fault
-    fs::permissions("LogData.txt", fs::perms::owner_write, fs::perm_options::add, ec);
-    ASSERT_FALSE(ec) << "Failed to restore write permission: " << ec.message();
+    // Recover from the fault
+    faulty.fail = false;
 
     // Buffered data must have survived the failed flush - retry must succeed.
     // LogData::Flush does not clear m_msgData on failure, preserving the entry.
-    auto retryRet = AsyncInvoke(
-        &Logger::GetInstance().m_logData,
-        &LogData::Flush,
-        Logger::GetInstance(),
-        milliseconds(100));
-    EXPECT_TRUE(retryRet.has_value());
+    auto retryRet = AsyncInvoke(logData, &LogData::Flush, Logger::GetInstance(), milliseconds(100));
     if (retryRet.has_value())
-        EXPECT_TRUE(retryRet.value()); // Flush should succeed after recovery
+        EXPECT_TRUE(retryRet.value());    // Flush should succeed after recovery
+
+    // Restore the real storage. Once this returns, the Logger thread no longer
+    // uses faulty, so its record is safe to read here.
+    auto restoreRet = AsyncInvoke(logData, &LogData::SetStorage, Logger::GetInstance(),
+        milliseconds(50), realStorage);
+    ASSERT_TRUE(restoreRet.has_value());
+
+    EXPECT_NE(find(faulty.written.begin(), faulty.written.end(), "Fault injection test data"),
+        faulty.written.end()) << "Data held through the failed flush was not written";
 }
 ```
 
@@ -630,42 +660,45 @@ The system has two threads:
 2. `IntegrationTest`
 
 ## Logger Thread
-`Logger::DispatchDelegate()` pushes the delegate message into `Logger.m_queue`. The delegate library calls this function to invoke a function asynchronously.
+`Logger` runs its own message loop on a `dmq::os::Thread`: a `std::thread` on the desktop, a FreeRTOS task on the boards. Its queue is guarded by a `dmq::Mutex` and a `dmq::ConditionVariable`, and a `dmq::util::Timer` queues a flush every second. Every message goes through `Post()`.
 
 ```cpp
-void Logger::DispatchDelegate(std::shared_ptr<dmq::DelegateMsgBase> msg)
+void Logger::Post(std::shared_ptr<Msg> msg)
 {
-    ASSERT_TRUE(m_thread);
-
-    // Create a new ThreadMsg
-    std::shared_ptr<DelegateMsg> threadMsg(new DelegateMsg(MSG_DISPATCH_DELEGATE, msg));
-
-    // Add dispatch delegate msg to queue and notify worker thread
-    std::unique_lock<std::mutex> lk(m_mutex);
-    m_queue.push(threadMsg);
+    {
+        dmq::LockGuard<dmq::Mutex> lock(m_mutex);
+        m_queue.push(msg);
+    }
     m_cv.notify_one();
 }
 ```
 
-The `Logger` thread main loop is shown below. The `MSG_DISPATCH_DELEGATE` case dispatches *all* delegate function invocations onto the `Logger` thread.
+`Logger::DispatchDelegate()` posts the delegate message into `Logger.m_queue`. The delegate library calls this function to invoke a function asynchronously.
+
+```cpp
+bool Logger::DispatchDelegate(std::shared_ptr<dmq::DelegateMsg> msg)
+{
+    if (!m_running)
+        return false;
+
+    // Queue the delegate message to the worker thread
+    Post(std::make_shared<DelegateMsg>(LOGGER_MSG_DISPATCH_DELEGATE, msg));
+    return true;
+}
+```
+
+The `Logger` thread main loop is shown below. The `LOGGER_MSG_DISPATCH_DELEGATE` case dispatches *all* delegate function invocations onto the `Logger` thread.
 
 ```cpp
 void Logger::Process()
 {
-    m_timerExit = false;
-    std::thread timerThread(&Logger::TimerThread, this);
-
     while (1)
     {
         std::shared_ptr<Msg> msg;
         {
             // Wait for a message to be added to the queue
-            std::unique_lock<std::mutex> lk(m_mutex);
-            while (m_queue.empty())
-                m_cv.wait(lk);
-
-            if (m_queue.empty())
-                continue;
+            dmq::UniqueLock<dmq::Mutex> lk(m_mutex);
+            m_cv.wait(lk, [this] { return !m_queue.empty(); });
 
             msg = m_queue.front();
             m_queue.pop();
@@ -673,88 +706,69 @@ void Logger::Process()
 
         switch (msg->GetId())
         {
-            case MSG_WRITE:
-            {
-                // Cast base pointer to LogMsg
-                std::shared_ptr<LogMsg> logMsg = std::static_pointer_cast<LogMsg>(msg);
+        case LOGGER_MSG_WRITE:
+        {
+            // Cast base pointer to LogMsg
+            std::shared_ptr<LogMsg> logMsg = std::static_pointer_cast<LogMsg>(msg);
 
-                // Write log data
-                m_logData.Write(logMsg->GetMsg());
+            // Write log data
+            m_logData.Write(logMsg->GetMsg());
 
-                // Notify client of success
-                if (m_pLoggerStatusCb)
-                    m_pLoggerStatusCb("Write success!");
-                break;
-            }
+            // Notify client of success
+            if (m_pLoggerStatusCb)
+                m_pLoggerStatusCb("Write success!");
+            break;
+        }
 
-            case MSG_TIMER:
-            {
-                // Flush data to disk when timer expires
-                bool success = m_logData.Flush();
-                if (success)
-                {
-                    // Notify client of success
-                    if (m_pLoggerStatusCb)
-                        m_pLoggerStatusCb("Flush success!");
-                }
-                else
-                {
-                    // Notify client of failure
-                    if (m_pLoggerStatusCb)
-                        m_pLoggerStatusCb("Flush failure!");
-                }
-                break;
-            }
+        case LOGGER_MSG_TIMER:
+        {
+            // Flush data to storage when timer expires
+            bool success = m_logData.Flush();
+            if (m_pLoggerStatusCb)
+                m_pLoggerStatusCb(success ? "Flush success!" : "Flush failure!");
+            break;
+        }
 
 #ifdef IT_ENABLE
-            case MSG_DISPATCH_DELEGATE:
-            {
-                // Cast pointer to a DelegateMsg
-                std::shared_ptr<DelegateMsg> delegateMsg = std::static_pointer_cast<DelegateMsg>(msg);
+        case LOGGER_MSG_DISPATCH_DELEGATE:
+        {
+            // Cast pointer to a DelegateMsg
+            std::shared_ptr<DelegateMsg> delegateMsg = std::static_pointer_cast<DelegateMsg>(msg);
 
-                // Get the delegate message base
-                auto delegateMsgBase = delegateMsg->GetMsg();
+            // Get the delegate message base
+            auto delegateMsgBase = delegateMsg->GetMsg();
 
-                // Invoke the delegate target function on the target thread context
-                delegateMsgBase->GetInvoker()->Invoke(delegateMsgBase);
-                break;
-            }
+            // Invoke the delegate target function on the target thread context
+            delegateMsgBase->GetInvoker()->Invoke(delegateMsgBase);
+            break;
+        }
 #endif
 
-            case MSG_EXIT_THREAD:
-            {
-                m_timerExit = true;
-                timerThread.join();
-                return;
-            }
+        case LOGGER_MSG_EXIT_THREAD:
+            return;
 
-            default:
-                ASSERT();
+        default:
+            ASSERT();
         }
     }
+}
 ```
 
-The production code can utilize any thread implementation. The only requirement is the thread  implements `DispatchDelegate()` and calls `Invoke()` on the destination thread.
+The production code can utilize any thread implementation. The only requirement is the thread implements `DispatchDelegate()` and calls `Invoke()` on the destination thread, and `IsCurrentThread()`.
 
 ```cpp
-/// @details Each platform specific implementation must inherit from `IThread`
-/// and provide an implementation for `DispatchDelegate()`. The `DispatchDelegate()`
-/// function is called by the source thread to initiate an asynchronous function call
-/// onto the destination thread of control.
 class IThread
 {
 public:
-	/// Destructor
-	virtual ~IThread() = default;
+    virtual ~IThread() = default;
 
-	/// Dispatch a `DelegateMsg` onto this thread. The implementer is responsible for
-	/// getting the `DelegateMsg` into an OS message queue. Once `DelegateMsg` is
-	/// on the destination thread of control, the `IInvoker::Invoke()` function
-	/// must be called to execute the target function.
-	/// @param[in] msg A shared pointer to the message.
-	/// @post The destination thread calls `IThreadInvoker::Invoke()` when `DelegateMsg`
-	/// is received.
-	virtual void DispatchDelegate(std::shared_ptr<DelegateMsg> msg) = 0;
+    /// Enqueues a delegate message for execution on this thread. The target
+    /// thread's loop calls `IInvoker::Invoke(msg)` to execute the function.
+    /// @return true if the message was successfully enqueued, false otherwise.
+    virtual bool DispatchDelegate(std::shared_ptr<DelegateMsg> msg) = 0;
+
+    /// Returns true if the calling thread is this thread.
+    virtual bool IsCurrentThread() = 0;
 };
 ```
 
@@ -772,30 +786,47 @@ public:
 ```
 
 # Integration Test Runtime
-The application `main()` includes integration test code if `IT_ENABLE` is defined.
+Every platform runs the same program, `RunApp()` in `app/AppMain.cpp`. It includes the integration test code if `IT_ENABLE` is defined.
 
 ```cpp
-int main(void)
+int RunApp(ILogStorage& storage)
 {
 #ifdef IT_ENABLE
-    // Dummy function call to prevent linker from discarding Logger_IT code
     Logger_IT_ForceLink();
 
+    // Starts the IntegrationTest thread; the tests run 500 ms later
     IntegrationTest::GetInstance();
 #endif
 
     // Instantiate subsystems
-    Logger::GetInstance();
+    Logger::GetInstance().SetStorage(&storage);
 
 #ifdef IT_ENABLE
-    // Wait for integration tests to complete
+    // Drive every dmq::util::Timer, including the one that starts the tests,
+    // until they finish. dmq::ThisThread sleeps through the platform's own
+    // thread port (std::thread, FreeRTOS, ...).
     while (!IntegrationTest::GetInstance().IsComplete())
-        this_thread::sleep_for(std::chrono::seconds(1));
-#endif
-
+    {
+        dmq::util::Timer::ProcessTimers();
+        dmq::ThisThread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return IntegrationTest::GetInstance().GetResult();
+#else
     return 0;
+#endif
 }
 ```
+
+A platform's startup chooses the log storage and calls it. On the desktop that is all `main()` does, and the program's exit code is the test result:
+
+```cpp
+int main()
+{
+    static FileLogStorage storage("LogData.txt");
+    return RunApp(storage);
+}
+```
+
 The integration tests are executed on the `IntegrationTest` thread.
 
 ```cpp
@@ -809,8 +840,9 @@ void IntegrationTest::Run()
     // Run all tests and return the result
     int retVal = RUN_ALL_TESTS();
 
-    std::cout << "RUN_ALL_TESTS() return value: " << retVal << std::endl;
+    printf("RUN_ALL_TESTS() return value: %d\n", retVal);
 
+    m_result = retVal;
     m_complete = true;
 }
 ```

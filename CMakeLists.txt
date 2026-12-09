@@ -11,7 +11,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # Project name and language (C or C++)
-project(IntegrationTestFramework VERSION 1.2.0 LANGUAGES CXX)
+project(IntegrationTestFramework VERSION 2.0.0 LANGUAGES CXX)
 
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
@@ -33,7 +33,7 @@ set(DMQ_SERIALIZE "DMQ_SERIALIZE_SERIALIZE")  # Set serialization support librar
 set(DMQ_TRANSPORT "DMQ_TRANSPORT_NONE")       # Set transport support library or none
 
 # DelegateMQ release to build against
-set(DMQ_GIT_TAG "v3.1.0" CACHE STRING "DelegateMQ release tag (or branch) to fetch")
+set(DMQ_GIT_TAG "v4.0.0" CACHE STRING "DelegateMQ release tag (or branch) to fetch")
 
 include(FetchContent)
 FetchContent_Declare(
@@ -47,8 +47,12 @@ FetchContent_MakeAvailable(delegatemq)
 # Enable integration test build
 set (ENABLE_IT "ON")
 
-# Collect all .cpp and *.h source files in the current directory
-file(GLOB SOURCES "*.cpp" "*.h")
+# The desktop startup (platform/desktop) and the program every platform shares (app/)
+set(SOURCES
+    ${CMAKE_SOURCE_DIR}/platform/desktop/main.cpp
+    ${CMAKE_SOURCE_DIR}/app/AppMain.cpp
+    ${CMAKE_SOURCE_DIR}/app/AppMain.h
+)
 
 # Platform-specific linker flags
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -63,16 +67,17 @@ endif()
 
 # Add subdirectories to include path
 include_directories(
-    ${CMAKE_SOURCE_DIR}/Logger/src
-    ${CMAKE_SOURCE_DIR}/Port/src
+    ${CMAKE_SOURCE_DIR}/app
+    ${CMAKE_SOURCE_DIR}/logger/src
+    ${CMAKE_SOURCE_DIR}/port/src
 )
 
 # Add subdirectories to include path if building integration tests
 if (ENABLE_IT)
     include_directories(
-        ${CMAKE_SOURCE_DIR}/Logger/it
-        ${CMAKE_SOURCE_DIR}/IntegrationTest
-        ${CMAKE_SOURCE_DIR}/GoogleTest/googletest/include
+        ${CMAKE_SOURCE_DIR}/logger/it
+        ${CMAKE_SOURCE_DIR}/integration-test
+        ${CMAKE_SOURCE_DIR}/google-test/googletest/include
     )
 endif()
 
@@ -80,14 +85,14 @@ endif()
 add_executable(IntegrationTestFrameworkApp ${SOURCES})
 
 # Add subdirectories to build (product related code)
-add_subdirectory(Logger/src)
-add_subdirectory(Port/src)
+add_subdirectory(logger/src)
+add_subdirectory(port/src)
 
 # Add subdirectories to build (integration test related code)
 if (ENABLE_IT)
-    add_subdirectory(Logger/it)
-    add_subdirectory(IntegrationTest)
-    add_subdirectory(GoogleTest)
+    add_subdirectory(logger/it)
+    add_subdirectory(integration-test)
+    add_subdirectory(google-test)
 endif()
 
 target_link_libraries(IntegrationTestFrameworkApp PRIVATE

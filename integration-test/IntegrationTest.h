@@ -4,7 +4,7 @@
 #ifndef _INTEGRATION_TEST_H
 #define _INTEGRATION_TEST_H
 
-#include "DelegateMQ.h"
+#include "delegate-mq/DelegateMQ.h"
 #include <atomic>
 
 // The IntegrationTest class executes all integration tests created using the 
@@ -17,6 +17,9 @@ public:
 
     // Return true if integration test is complete
     std::atomic<bool>& IsComplete() { return m_complete; }
+
+    // RUN_ALL_TESTS() return value: 0 if every test passed. Valid once IsComplete().
+    int GetResult() const { return m_result; }
 
 private:
     IntegrationTest();
@@ -35,6 +38,7 @@ private:
     dmq::ScopedConnection m_timerConnection;
 
     std::atomic<bool> m_complete = false;
+    std::atomic<int> m_result = -1;
 };
 
 #endif

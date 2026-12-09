@@ -9,10 +9,17 @@
 // tests and collect results.
 
 #include "Logger.h"
-#include "DelegateMQ.h"
+#include "delegate-mq/DelegateMQ.h"
 #include "SignalThread.h"
-#include <filesystem>
+#include <algorithm>
 #include "IT_Util.h"		// Include this last
+
+// LogData::Flush() time limit, in milliseconds. A desktop file write takes well
+// under 10 mS; a flash file system that erases a block first takes longer, so
+// an embedded target sets its own limit.
+#ifndef IT_FLUSH_TIME_LIMIT_MS
+#define IT_FLUSH_TIME_LIMIT_MS 10
+#endif
 
 using namespace std;
 using namespace std::chrono;
@@ -22,7 +29,7 @@ using namespace dmq;
 static SignalThread signalThread;
 static vector<string> callbackStatus;
 static milliseconds flushDuration;
-static mutex mtx;
+static Mutex mtx;		// dmq::Mutex: std::mutex on the desktop, an RTOS mutex on an MCU
 
 // State for WriteSequence test
 static atomic<int> writeSeqCount{ 0 };
@@ -39,7 +46,7 @@ void FlushTimeCb(milliseconds duration)
 {
 	// Protect flushTime against multiple thread access by IntegrationTest 
 	// thread and Logger thread
-	lock_guard<mutex> lock(mtx);
+	LockGuard<Mutex> lock(mtx);
 
 	// Save the flush time
 	flushDuration = duration;
@@ -50,7 +57,7 @@ void LoggerStatusCb(const string& status)
 {
 	// Protect callbackStatus against multiple thread access by IntegrationTest
 	// thread and Logger thread
-	lock_guard<mutex> lock(mtx);
+	LockGuard<Mutex> lock(mtx);
 
 	// Save logger callback status
 	callbackStatus.push_back(status);
@@ -68,7 +75,7 @@ void WriteSeqCb(const string& status)
 		return;
 
 	{
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 		callbackStatus.push_back(status);
 	}
 
@@ -104,16 +111,19 @@ TEST(Logger_IT, Write)
 	EXPECT_TRUE(success);
 	EXPECT_TRUE(success2);
 
+	// Copy callbackStatus under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	vector<string> status;
 	{
-		// Protect access to callbackStatus
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
+		status = callbackStatus;
+	}
 
-		EXPECT_EQ(callbackStatus.size(), 2);
-		if (callbackStatus.size() >= 2)
-		{
-			EXPECT_EQ(callbackStatus[0], "Write success!");
-			EXPECT_EQ(callbackStatus[1], "Flush success!");
-		}
+	EXPECT_EQ(status.size(), 2);
+	if (status.size() >= 2)
+	{
+		EXPECT_EQ(status[0], "Write success!");
+		EXPECT_EQ(status[1], "Flush success!");
 	}
 
 	// Test cleanup
@@ -141,12 +151,12 @@ TEST(Logger_IT, Flush)
 		EXPECT_TRUE(retVal.value()); // Did LogData::Flush return true?
 }
 
-// Test LogData::Flush executes in under 10mS
+// Test LogData::Flush executes within IT_FLUSH_TIME_LIMIT_MS (10 mS by default)
 TEST(Logger_IT, FlushTime)
 {
 	{
 		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 		flushDuration = milliseconds(-1);
 	}
 
@@ -193,14 +203,17 @@ TEST(Logger_IT, FlushTime)
 	if (retVal2.has_value())
 		EXPECT_TRUE(retVal2.value());
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
-
-		// Check that flush executed in 10mS or less
-		EXPECT_GE(flushDuration, std::chrono::milliseconds(0));
-		EXPECT_LE(flushDuration, std::chrono::milliseconds(10));
+		LockGuard<Mutex> lock(mtx);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -212,7 +225,7 @@ TEST(Logger_IT, FlushTimeSimplified)
 {
 	{
 		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 		flushDuration = milliseconds(-1);
 	}
 
@@ -249,14 +262,17 @@ TEST(Logger_IT, FlushTimeSimplified)
 		Logger::GetInstance(),
 		milliseconds(100));
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
-
-		// Check that flush executed in 10mS or less
-		EXPECT_GE(flushDuration, std::chrono::milliseconds(0));
-		EXPECT_LE(flushDuration, std::chrono::milliseconds(10));
+		LockGuard<Mutex> lock(mtx);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -272,7 +288,7 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
 	{
 		// Protect flushTime against multiple thread access by IntegrationTest 
 		// thread and Logger thread
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 
 		// Save the flush time
 		flushDuration = duration;
@@ -280,7 +296,7 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
 
 	{
 		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 		flushDuration = milliseconds(-1);
 	}
 
@@ -317,14 +333,17 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
 		Logger::GetInstance(),
 		milliseconds(100));
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
-		lock_guard<mutex> lock(mtx);
-
-		// Check that flush executed in 10mS or less
-		EXPECT_GE(flushDuration, std::chrono::milliseconds(0));
-		EXPECT_LE(flushDuration, std::chrono::milliseconds(10));
+		LockGuard<Mutex> lock(mtx);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(FlushTimeLambdaCb);
@@ -340,7 +359,7 @@ TEST(Logger_IT, WriteSequence)
 	writeSeqCount = 0;
 	writeSeqTarget = 3;
 	{
-		lock_guard<mutex> lock(mtx);
+		LockGuard<Mutex> lock(mtx);
 		callbackStatus.clear();
 	}
 
@@ -354,76 +373,83 @@ TEST(Logger_IT, WriteSequence)
 	// Wait until all 3 write callbacks have arrived from the Logger thread
 	EXPECT_TRUE(writeSeqSignal.WaitForSignal(1000));
 
+	// Copy callbackStatus under the lock, then check it with the lock released
+	vector<string> status;
 	{
-		lock_guard<mutex> lock(mtx);
-
-		// Verify all 3 write callbacks arrived in sequence.
-		// The Logger's FIFO message queue guarantees the callbacks are
-		// delivered in the same order the Write calls were submitted.
-		ASSERT_EQ(callbackStatus.size(), 3u);
-		EXPECT_EQ(callbackStatus[0], "Write success!");
-		EXPECT_EQ(callbackStatus[1], "Write success!");
-		EXPECT_EQ(callbackStatus[2], "Write success!");
+		LockGuard<Mutex> lock(mtx);
+		status = callbackStatus;
 	}
+
+	// Verify all 3 write callbacks arrived in sequence.
+	// The Logger's FIFO message queue guarantees the callbacks are
+	// delivered in the same order the Write calls were submitted.
+	ASSERT_EQ(status.size(), 3u);
+	EXPECT_EQ(status[0], "Write success!");
+	EXPECT_EQ(status[1], "Write success!");
+	EXPECT_EQ(status[2], "Write success!");
 
 	Logger::GetInstance().SetCallback(nullptr);
 }
 
+// A storage that fails on demand and records what it wrote: injects a write
+// fault on any platform, with or without a file system
+class FaultyStorage : public ILogStorage
+{
+public:
+	atomic<bool> fail{ true };
+	list<string> written;
+
+	bool Write(const list<string>& lines) override
+	{
+		if (fail)
+			return false;
+		written.insert(written.end(), lines.begin(), lines.end());
+		return true;
+	}
+};
+
 // Verify that a Flush failure is correctly detected and that buffered log data
 // is preserved across the failure for a subsequent retry.
-// Injects a fault by removing write permission from the log file, confirms
-// Flush returns false, restores permissions, then confirms Flush recovers.
+// Injects a fault by giving LogData a storage whose writes fail, confirms
+// Flush returns false, clears the fault, then confirms Flush recovers and
+// writes the data held through the failure.
 TEST(Logger_IT, FlushFaultInjection)
 {
-	namespace fs = std::filesystem;
+	LogData* logData = &Logger::GetInstance().m_logData;
+	FaultyStorage faulty;
 
-	// Ensure LogData.txt exists on disk so permissions can be applied to it
-	auto ensureRet = AsyncInvoke(
-		&Logger::GetInstance().m_logData,
-		&LogData::Flush,
-		Logger::GetInstance(),
-		milliseconds(100));
-	ASSERT_TRUE(ensureRet.has_value());
+	// Inject fault: swap in the failing storage on the Logger thread
+	ILogStorage* realStorage = logData->GetStorage();
+	auto swapRet = AsyncInvoke(logData, &LogData::SetStorage, Logger::GetInstance(),
+		milliseconds(50), static_cast<ILogStorage*>(&faulty));
+	ASSERT_TRUE(swapRet.has_value());
 
 	// Write a data entry that will be held in the buffer during the fault
-	AsyncInvoke(
-		&Logger::GetInstance().m_logData,
-		&LogData::Write,
-		Logger::GetInstance(),
-		milliseconds(50),
-		string("Fault injection test data"));
+	AsyncInvoke(logData, &LogData::Write, Logger::GetInstance(),
+		milliseconds(50), string("Fault injection test data"));
 
-	// Inject fault: remove write permission from the log file
-	std::error_code ec;
-	fs::permissions("LogData.txt",
-		fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-		fs::perm_options::remove, ec);
-	ASSERT_FALSE(ec) << "Failed to remove write permission: " << ec.message();
-
-	// Flush must fail because the file is now read-only
-	auto failRet = AsyncInvoke(
-		&Logger::GetInstance().m_logData,
-		&LogData::Flush,
-		Logger::GetInstance(),
-		milliseconds(100));
-	EXPECT_TRUE(failRet.has_value());
+	// Flush must fail because the storage write fails
+	auto failRet = AsyncInvoke(logData, &LogData::Flush, Logger::GetInstance(), milliseconds(100));
 	if (failRet.has_value())
 		EXPECT_FALSE(failRet.value());	// Flush should return false on fault
 
-	// Restore write permission to recover from the fault
-	fs::permissions("LogData.txt", fs::perms::owner_write, fs::perm_options::add, ec);
-	ASSERT_FALSE(ec) << "Failed to restore write permission: " << ec.message();
+	// Recover from the fault
+	faulty.fail = false;
 
 	// Buffered data must have survived the failed flush - retry must succeed.
 	// LogData::Flush does not clear m_msgData on failure, preserving the entry.
-	auto retryRet = AsyncInvoke(
-		&Logger::GetInstance().m_logData,
-		&LogData::Flush,
-		Logger::GetInstance(),
-		milliseconds(100));
-	EXPECT_TRUE(retryRet.has_value());
+	auto retryRet = AsyncInvoke(logData, &LogData::Flush, Logger::GetInstance(), milliseconds(100));
 	if (retryRet.has_value())
 		EXPECT_TRUE(retryRet.value());	// Flush should succeed after recovery
+
+	// Restore the real storage. Once this returns, the Logger thread no longer
+	// uses faulty, so its record is safe to read here.
+	auto restoreRet = AsyncInvoke(logData, &LogData::SetStorage, Logger::GetInstance(),
+		milliseconds(50), realStorage);
+	ASSERT_TRUE(restoreRet.has_value());
+
+	EXPECT_NE(find(faulty.written.begin(), faulty.written.end(), "Fault injection test data"),
+		faulty.written.end()) << "Data held through the failed flush was not written";
 }
 
 // Stress test that fires many Write calls without waiting between them and
