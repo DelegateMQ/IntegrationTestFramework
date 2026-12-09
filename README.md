@@ -7,6 +7,8 @@
 
 An integration test framework used for testing multi-threaded C++ based projects using [Google Test](https://github.com/google/googletest) and [DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) C++ asynchronous delegate libraries. All target devices are supported including Windows, Linux, and embedded systems.
 
+The tests use Google Test, but the framework works with any unit test framework. [Using Another Test Framework](docs/TEST-FRAMEWORKS.md) covers moving the tests to [CppUTest](https://github.com/cpputest/cpputest) or [Unity](https://github.com/ThrowTheSwitch/Unity), which suit small microcontrollers, to [doctest](https://github.com/doctest/doctest), or to any other framework.
+
 # Table of Contents
 
 - [Integration Test Framework using Google Test and Delegates](#integration-test-framework-using-google-test-and-delegates)
@@ -17,7 +19,8 @@ An integration test framework used for testing multi-threaded C++ based projects
 - [Source Code](#source-code)
 - [Logger Subsystem](#logger-subsystem)
 - [Testing Strategy](#testing-strategy)
-  - [Google Test Global State Warning](#google-test-global-state-warning)
+  - [Thread Safety of the Test Framework](#thread-safety-of-the-test-framework)
+  - [Using Another Test Framework](#using-another-test-framework)
 - [Delegates](#delegates)
 - [Integration Tests](#integration-tests)
   - [Write Test](#write-test)
@@ -46,13 +49,11 @@ Testing mission critical software is crucial. For medical devices, the IEC 62304
 
 Unit testing is well understood, with numerous frameworks (including Google Test) readily available and easily incorporated into a CI/CD toolchain pipeline. System testing is also well-documented, with various techniques and tools available. However, in my experience, integration testing is more challenging to create.
 
-This project implements an integration testing framework for multi-threaded C++ applications, compatible with any system supporting C++, including Windows and Linux. It has no external OS dependencies or libraries beyond the standard C++ library. Multi-threading is achieved using the C++ thread support library, eliminating the need for OS-specific dependencies. Alternatively, write a small amount of code to port the framework to any PC or embedded operating system.
+This project implements an integration testing framework for multi-threaded C++ applications, compatible with any system supporting C++, including Windows and Linux. It has no OS dependencies of its own: threads, mutexes and timers come from DelegateMQ, which uses the C++ thread support library on Windows and Linux and an RTOS (FreeRTOS, ThreadX, Zephyr and others) on embedded systems. The same tests run on the desktop and on the ESP32-S3 and STM32F4 boards in `platform/`.
 
 ## References
 * [Google Test](https://github.com/google/googletest) - Google Test is a C++ unit testing framework that provides an API for writing and running unit tests.
 * [DelegateMQ](https://github.com/DelegateMQ/DelegateMQ) - The DelegateMQ C++ library can invoke any callable function synchronously, asynchronously, or on a remote endpoint.
-* [IntegrationTestFrameworkCppUTest](https://github.com/DelegateMQ/IntegrationTestFrameworkCppUTest) - Integration test framework using CppUTest and delegates.
-* [IntegrationTestFrameworkDoctest](https://github.com/DelegateMQ/IntegrationTestFrameworkDoctest) - Integration test framework using Doctest and delegates.
 
 # Getting Started
 [CMake](https://cmake.org/) 3.16 or newer is used to create the project build files. See `CMakeLists.txt` for more information.
@@ -122,9 +123,9 @@ While unit tests are typically executed off-target, the integration test framewo
 
 As more integration tests are created, the product's executable image size increases. To manage this, the tests are distributed across multiple images, each with a specific purpose. For example, one image might test a logging subsystem, while another tests the alarm subsystem. Distributing the integration tests across multiple builds helps keep the image size manageable on memory constrained devices.
 
-## Google Test Global State Warning
+## Thread Safety of the Test Framework
 
-Google Test was designed for a single-threaded environment. Its global state structures are not thread-safe, so Google Test APIs must only be invoked from the `IntegrationTest` thread. Production code and callbacks into integration test modules must not call any Google Test APIs.
+Unit test frameworks keep the current test and its result in global state and assume one thread runs the tests. Google Test's checks are thread-safe only where `GTEST_IS_THREADSAFE` is defined (pthreads or Windows); it is not defined in this repository's board builds. CppUTest and Unity aren't thread-safe at all. Google Test state that is never safe to touch from another thread:
 
 - `UnitTest` singleton (holds all registered tests, test cases, and current test info)
 - Current test result and `TestInfo` tracking
@@ -132,7 +133,17 @@ Google Test was designed for a single-threaded environment. Its global state str
 - Test listeners and output reporters
 - Command-line/test selection state
 
-To prevent cross-thread interference, all Google Test features should only be accessed from the IntegrationTest thread (e.g., code inside test macros such as `TEST`, `TEST_F`, `TEST_P`, and their associated setup/teardown). Worker threads in your production code may run freely, but must not call any Google Test assertions or APIs.
+The tests here follow rules that make them safe under any framework:
+
+1. Checks and every other framework call run only on the `IntegrationTest` thread. Callbacks on the `Logger` thread only record values under a lock and signal the test thread with `SignalThread`; the test thread checks them.
+2. No check while holding a lock another thread uses: copy the values under the lock, release it, then check. A failed check in a framework that ends tests with `longjmp` (CppUTest or Unity without exceptions) skips the lock's destructor, and the next callback would block the `Logger` thread for good.
+3. What a test registers with another thread (a callback, a delegate) is removed before the test ends, and nothing it started is still running.
+
+Worker threads in your production code may run freely, but must not call the test framework.
+
+## Using Another Test Framework
+
+The tests use Google Test, but nothing else in the framework depends on it. [docs/TEST-FRAMEWORKS.md](docs/TEST-FRAMEWORKS.md) describes moving the tests to CppUTest, Unity, doctest or another framework: the few places the framework touches, a macro mapping, the thread rules in full, and how to verify the result. CppUTest or Unity fit an MCU too small for Google Test, which takes about 230 KB of flash on the STM32F4 with what it pulls in. The repository's AI skill `it-test-framework` (`.claude/skills/`, `.agents/skills/`) points an AI coding assistant to the guide.
 
 # Delegates
 The DelegateMQ library offers both synchronous and asynchronous function invocation, typically utilized in two design patterns:
@@ -188,16 +199,19 @@ TEST(Logger_IT, Write)
     EXPECT_TRUE(success);
     EXPECT_TRUE(success2);
 
+    // Copy callbackStatus under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    vector<string> status;
     {
-        // Protect access to callbackStatus
         LockGuard<Mutex> lock(mtx);
+        status = callbackStatus;
+    }
 
-        EXPECT_EQ(callbackStatus.size(), 2);
-        if (callbackStatus.size() >= 2)
-        {
-            EXPECT_EQ(callbackStatus[0], "Write success!");
-            EXPECT_EQ(callbackStatus[1], "Flush success!");
-        }
+    EXPECT_EQ(status.size(), 2);
+    if (status.size() >= 2)
+    {
+        EXPECT_EQ(status[0], "Write success!");
+        EXPECT_EQ(status[1], "Flush success!");
     }
 
     // Test cleanup
@@ -346,14 +360,17 @@ TEST(Logger_IT, FlushTime)
     if (retVal2.has_value())
         EXPECT_TRUE(retVal2.value());
 
+    // Copy flushDuration under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    milliseconds measured;
     {
-        // Protect access to flushDuration
         LockGuard<Mutex> lock(mtx);
-
-        // Check that flush executed within the time limit
-        EXPECT_GE(flushDuration.count(), 0);
-        EXPECT_LE(flushDuration.count(), IT_FLUSH_TIME_LIMIT_MS);
+        measured = flushDuration;
     }
+
+    // Check that flush executed within the time limit
+    EXPECT_GE(measured.count(), 0);
+    EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
     // Unregister from callback
     Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -407,14 +424,17 @@ TEST(Logger_IT, FlushTimeSimplified)
         Logger::GetInstance(),
         milliseconds(100));
 
+    // Copy flushDuration under the lock, then check it with the lock released:
+    // a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+    milliseconds measured;
     {
-        // Protect access to flushDuration
         LockGuard<Mutex> lock(mtx);
-
-        // Check that flush executed within the time limit
-        EXPECT_GE(flushDuration.count(), 0);
-        EXPECT_LE(flushDuration.count(), IT_FLUSH_TIME_LIMIT_MS);
+        measured = flushDuration;
     }
+
+    // Check that flush executed within the time limit
+    EXPECT_GE(measured.count(), 0);
+    EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
     // Unregister from callback
     Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -500,17 +520,20 @@ TEST(Logger_IT, WriteSequence)
     // Wait until all 3 write callbacks have arrived from the Logger thread
     EXPECT_TRUE(writeSeqSignal.WaitForSignal(1000));
 
+    // Copy callbackStatus under the lock, then check it with the lock released
+    vector<string> status;
     {
         LockGuard<Mutex> lock(mtx);
-
-        // Verify all 3 write callbacks arrived in sequence.
-        // The Logger's FIFO message queue guarantees the callbacks are
-        // delivered in the same order the Write calls were submitted.
-        ASSERT_EQ(callbackStatus.size(), 3u);
-        EXPECT_EQ(callbackStatus[0], "Write success!");
-        EXPECT_EQ(callbackStatus[1], "Write success!");
-        EXPECT_EQ(callbackStatus[2], "Write success!");
+        status = callbackStatus;
     }
+
+    // Verify all 3 write callbacks arrived in sequence.
+    // The Logger's FIFO message queue guarantees the callbacks are
+    // delivered in the same order the Write calls were submitted.
+    ASSERT_EQ(status.size(), 3u);
+    EXPECT_EQ(status[0], "Write success!");
+    EXPECT_EQ(status[1], "Write success!");
+    EXPECT_EQ(status[2], "Write success!");
 
     Logger::GetInstance().SetCallback(nullptr);
 }

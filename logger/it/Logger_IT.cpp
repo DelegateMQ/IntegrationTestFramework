@@ -111,16 +111,19 @@ TEST(Logger_IT, Write)
 	EXPECT_TRUE(success);
 	EXPECT_TRUE(success2);
 
+	// Copy callbackStatus under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	vector<string> status;
 	{
-		// Protect access to callbackStatus
 		LockGuard<Mutex> lock(mtx);
+		status = callbackStatus;
+	}
 
-		EXPECT_EQ(callbackStatus.size(), 2);
-		if (callbackStatus.size() >= 2)
-		{
-			EXPECT_EQ(callbackStatus[0], "Write success!");
-			EXPECT_EQ(callbackStatus[1], "Flush success!");
-		}
+	EXPECT_EQ(status.size(), 2);
+	if (status.size() >= 2)
+	{
+		EXPECT_EQ(status[0], "Write success!");
+		EXPECT_EQ(status[1], "Flush success!");
 	}
 
 	// Test cleanup
@@ -200,14 +203,17 @@ TEST(Logger_IT, FlushTime)
 	if (retVal2.has_value())
 		EXPECT_TRUE(retVal2.value());
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
 		LockGuard<Mutex> lock(mtx);
-
-		// Check that flush executed within the time limit
-		EXPECT_GE(flushDuration.count(), 0);
-		EXPECT_LE(flushDuration.count(), IT_FLUSH_TIME_LIMIT_MS);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -256,14 +262,17 @@ TEST(Logger_IT, FlushTimeSimplified)
 		Logger::GetInstance(),
 		milliseconds(100));
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
 		LockGuard<Mutex> lock(mtx);
-
-		// Check that flush executed within the time limit
-		EXPECT_GE(flushDuration.count(), 0);
-		EXPECT_LE(flushDuration.count(), IT_FLUSH_TIME_LIMIT_MS);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(&FlushTimeCb);
@@ -324,14 +333,17 @@ TEST(Logger_IT, FlushTimeSimplifiedWithLambda)
 		Logger::GetInstance(),
 		milliseconds(100));
 
+	// Copy flushDuration under the lock, then check it with the lock released:
+	// a failed check must never leave mtx held (see docs/TEST-FRAMEWORKS.md)
+	milliseconds measured;
 	{
-		// Protect access to flushDuration
 		LockGuard<Mutex> lock(mtx);
-
-		// Check that flush executed within the time limit
-		EXPECT_GE(flushDuration.count(), 0);
-		EXPECT_LE(flushDuration.count(), IT_FLUSH_TIME_LIMIT_MS);
+		measured = flushDuration;
 	}
+
+	// Check that flush executed within the time limit
+	EXPECT_GE(measured.count(), 0);
+	EXPECT_LE(measured.count(), IT_FLUSH_TIME_LIMIT_MS);
 
 	// Unregister from callback
 	Logger::GetInstance().m_logData.FlushTimeDelegate -= MakeDelegate(FlushTimeLambdaCb);
@@ -361,17 +373,20 @@ TEST(Logger_IT, WriteSequence)
 	// Wait until all 3 write callbacks have arrived from the Logger thread
 	EXPECT_TRUE(writeSeqSignal.WaitForSignal(1000));
 
+	// Copy callbackStatus under the lock, then check it with the lock released
+	vector<string> status;
 	{
 		LockGuard<Mutex> lock(mtx);
-
-		// Verify all 3 write callbacks arrived in sequence.
-		// The Logger's FIFO message queue guarantees the callbacks are
-		// delivered in the same order the Write calls were submitted.
-		ASSERT_EQ(callbackStatus.size(), 3u);
-		EXPECT_EQ(callbackStatus[0], "Write success!");
-		EXPECT_EQ(callbackStatus[1], "Write success!");
-		EXPECT_EQ(callbackStatus[2], "Write success!");
+		status = callbackStatus;
 	}
+
+	// Verify all 3 write callbacks arrived in sequence.
+	// The Logger's FIFO message queue guarantees the callbacks are
+	// delivered in the same order the Write calls were submitted.
+	ASSERT_EQ(status.size(), 3u);
+	EXPECT_EQ(status[0], "Write success!");
+	EXPECT_EQ(status[1], "Write success!");
+	EXPECT_EQ(status[2], "Write success!");
 
 	Logger::GetInstance().SetCallback(nullptr);
 }
