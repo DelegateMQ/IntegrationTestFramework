@@ -13,7 +13,7 @@ It shows that the tests in `logger/it` don't need a desktop: they run on the tar
 | Logger integration tests | `logger/it/` | `IntegrationTestThread` |
 | Google Test 1.15.2 | `google-test/` | `IntegrationTestThread` |
 | The program: creates the Logger, runs the tests, drives `Timer::ProcessTimers()` | `app/` | `setup()` (Arduino's `loopTask`) |
-| DelegateMQ 4.0.0 | PlatformIO registry | |
+| DelegateMQ 5.0.0 | PlatformIO registry | |
 | Startup: console, file system, log storage | `platform/esp32s3-devkitc/main.cpp` | `setup()` |
 
 The tests call into the Logger's thread with DelegateMQ async delegates, as on the desktop. `LogData::Flush()` writes through a `FileLogStorage` to a LittleFS file system on the board's flash.
