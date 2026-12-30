@@ -13,7 +13,7 @@ The board has no file system and its toolchain has no `std::thread`. Neither mat
 | Logger integration tests | `logger/it/` | `IntegrationTestThread` |
 | Google Test 1.15.2 | `google-test/` | `IntegrationTestThread` |
 | The program: creates the Logger, runs the tests, drives `Timer::ProcessTimers()` | `app/` | the `App` task |
-| DelegateMQ 4.0.0, STM32duino FreeRTOS | PlatformIO registry | |
+| DelegateMQ 5.0.0, STM32duino FreeRTOS | PlatformIO registry | |
 | Startup: console, log storage, FreeRTOS | `platform/stm32f4-discovery/main.cpp` | `setup()`, then the `App` task |
 
 The tests call into the Logger's thread with DelegateMQ async delegates, as on the desktop. `LogData::Flush()` writes to a `RamLogStorage`, which keeps the most recent 4 KB of log text.
